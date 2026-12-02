@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Midnight Royal Tulip</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;1,300&display=swap" rel="stylesheet" />
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    canvas { display: block; opacity: 0; transition: opacity 2.4s ease; touch-action: none; }
+    canvas.ready { opacity: 1; }
+
+    /* soft vignette so the stem dissolves into the darkness */
+    #veil {
+      position: fixed; inset: 0; pointer-events: none;
+      background:
+        linear-gradient(to top, #000 0%, rgba(0,0,0,.85) 8%, rgba(0,0,0,0) 30%),
+        radial-gradient(120% 90% at 50% 42%, rgba(0,0,0,0) 55%, rgba(0,0,0,.7) 100%);
+    }
+
+    #title {
+      position: fixed; left: 40px; bottom: 34px; pointer-events: none;
+      font-family: 'Cormorant Garamond', Georgia, serif; font-weight: 300;
+      color: rgba(200, 212, 255, .55); letter-spacing: .32em; text-transform: uppercase;
+      font-size: 12px; line-height: 1.9;
+      opacity: 0; transition: opacity 3s ease 1.2s;
+    }
+    #title em { display: block; text-transform: none; letter-spacing: .06em; font-style: italic; font-size: 20px; color: rgba(214, 224, 255, .75); }
+    #hint {
+      position: fixed; right: 40px; bottom: 38px; pointer-events: none;
+      font-family: 'Cormorant Garamond', Georgia, serif; font-style: italic;
+      color: rgba(200, 212, 255, .38); font-size: 14px; letter-spacing: .08em;
+      opacity: 0; transition: opacity 2s ease;
+    }
+    .show { opacity: 1 !important; }
+
+    #panel {
+      position: fixed; top: 28px; right: 28px; width: 220px; padding: 16px 18px 8px;
+      border: 1px solid rgba(150, 170, 255, .12); border-radius: 12px;
+      background: rgba(8, 10, 24, .45); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      font-family: 'Cormorant Garamond', Georgia, serif; color: rgba(205, 215, 255, .7);
+      opacity: 0; transition: opacity 2s ease 1.5s;
+    }
+    #panel label { display: grid; grid-template-columns: 1fr auto; align-items: center; row-gap: 4px; margin-bottom: 12px; font-size: 14px; letter-spacing: .06em; }
+    #panel output { font-size: 12px; color: rgba(205, 215, 255, .45); font-variant-numeric: tabular-nums; }
+    #panel input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: #4a6bd8; cursor: pointer; }
+    @media (max-width: 600px) { #panel { top: auto; bottom: 90px; right: 16px; left: 16px; width: auto; } }
+    #loader {
+      position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+      font-family: 'Cormorant Garamond', Georgia, serif; font-style: italic;
+      color: rgba(190, 205, 255, .45); letter-spacing: .2em; font-size: 15px;
+      transition: opacity 1.2s ease;
+    }
+    #loader.gone { opacity: 0; }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="loader">growing…</div>
+  <div id="veil"></div>
+  <div id="title">Tulipa<em>Midnight Royal</em></div>
+  <div id="hint">drag to turn · scroll to come closer</div>
+  <div id="panel"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { ParametricGeometry } from 'three/addons/geometries/ParametricGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+/* ============================================================
+   Math helpers
+   ============================================================ */
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+
+function mulberry32(a) {
+  return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const rand = mulberry32(20261201);
+const rr = (a, b) => lerp(a, b, rand());
+
+function hash2(x, y, seed) {
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 2246822519)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function vnoise(x, y, seed = 0) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi, seed), b = hash2(xi + 1, yi, seed);
+  const c = hash2(xi, yi + 1, seed), d = hash2(xi + 1, yi + 1, seed);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function fbm(x, y, seed = 0, oct = 4) {
+  let s = 0, amp = 0.5, f = 1, norm = 0;
+  for (let i = 0; i < oct; i++) { s += amp * vnoise(x * f, y * f, seed + i * 17); norm += amp; amp *= 0.5; f *= 2.03; }
+  return s / norm;
+}
+
+/* ============================================================
+   Procedural textures (painted pixel-by-pixel)
+   ============================================================ */
+function canvasTex(w, h, painter, srgb = true) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  painter(img.data, w, h);
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}
+
+// Petal: deep basal blotch → navy → royal blue, fine converging veins, velvet mottling.
+function makePetalTextures(seed, lift = 0) {
+  const W = 512, H = 1024;
+  const deep  = [6, 10, 26];
+  const navy  = [16, 32, 88];
+  const royal = [36 + lift * 6, 70 + lift * 8, 172 + lift * 8];
+  const light = [92, 128, 210];
+  const blot  = [3, 4, 14];
+
+  const color = new Uint8ClampedArray(W * H * 4);
+  const bump  = new Uint8ClampedArray(W * H * 4);
+
+  for (let py = 0; py < H; py++) {
+    const v = 1 - (py + 0.5) / H;
+    for (let px = 0; px < W; px++) {
+      const u = (px + 0.5) / W;
+      const s = u * 2 - 1, as = Math.abs(s);
+
+      const warp = (fbm(u * 5, v * 2.5, seed) - 0.5) * 1.6;
+      const vu = u * 64 + warp;
+      const vein  = Math.pow(Math.abs(Math.cos(vu * Math.PI)), 34);
+      const vein2 = Math.pow(Math.abs(Math.cos((u * 150 + warp * 2.3) * Math.PI)), 20) * 0.45;
+      const mott  = fbm(u * 9, v * 16, seed + 5);
+      const grain = fbm(u * 70, v * 120, seed + 9, 2);
+
+      let c = mix3(deep, navy, smooth(0.0, 0.2, v));
+      c = mix3(c, royal, smooth(0.14, 0.6, v + (mott - 0.5) * 0.12));
+      c = mix3(c, light, 0.28 * smooth(0.5, 1.0, as) * smooth(0.35, 0.95, v) + 0.14 * smooth(0.72, 1.0, v));
+      // darker flame along the midrib
+      const mid = Math.exp(-s * s * 16);
+      const midK = 1 - 0.22 * mid * (1 - 0.45 * v);
+      // basal blotch, with ragged edge
+      const bl = 1 - smooth(0.05, 0.17, v + (fbm(u * 14, v * 6, seed + 3) - 0.5) * 0.06);
+      c = mix3(c, blot, bl * 0.92);
+
+      const k = midK * (0.86 + 0.28 * mott) * (1 - 0.26 * vein - 0.12 * vein2) * (0.95 + 0.1 * grain);
+      const i = (py * W + px) * 4;
+      color[i]     = c[0] * k;
+      color[i + 1] = c[1] * k;
+      color[i + 2] = c[2] * k;
+      color[i + 3] = 255;
+
+      const hgt = 0.62 - 0.45 * vein - 0.18 * vein2 + 0.12 * (mott - 0.5) + 0.08 * (grain - 0.5) - 0.12 * mid;
+      const g = clamp(hgt, 0, 1) * 255;
+      bump[i] = bump[i + 1] = bump[i + 2] = g; bump[i + 3] = 255;
+    }
+  }
+  const map = canvasTex(W, H, (d) => d.set(color));
+  const bumpMap = canvasTex(W, H, (d) => d.set(bump), false);
+  return { map, bumpMap };
+}
+
+// Tulip leaf: glaucous blue-green with dense parallel (monocot) venation.
+function makeLeafTextures(seed) {
+  const W = 512, H = 1024;
+  const base = [98, 128, 92], mid = [74, 108, 72], tip = [62, 92, 60], bloom = [128, 152, 132];
+  const color = new Uint8ClampedArray(W * H * 4);
+  const bump  = new Uint8ClampedArray(W * H * 4);
+  for (let py = 0; py < H; py++) {
+    const v = 1 - (py + 0.5) / H;
+    for (let px = 0; px < W; px++) {
+      const u = (px + 0.5) / W, s = u * 2 - 1;
+      const warp = (fbm(u * 3, v * 2, seed) - 0.5) * 0.9;
+      const vein = Math.pow(Math.abs(Math.cos((u * 46 + warp) * Math.PI)), 18);
+      const midrib = Math.exp(-s * s * 160);
+      const m = fbm(u * 8, v * 22, seed + 4);
+      const g = fbm(u * 90, v * 140, seed + 8, 2);
+      let c = mix3(base, mid, smooth(0, 0.35, v));
+      c = mix3(c, tip, smooth(0.5, 1, v));
+      c = mix3(c, bloom, 0.25 * m + 0.1 * g);
+      const k = (1 + 0.1 * vein - 0.12 * midrib) * (0.92 + 0.12 * m);
+      const i = (py * W + px) * 4;
+      color[i] = c[0] * k; color[i + 1] = c[1] * k; color[i + 2] = c[2] * k; color[i + 3] = 255;
+      const h = clamp(0.5 + 0.3 * vein - 0.35 * midrib + 0.1 * (g - 0.5), 0, 1) * 255;
+      bump[i] = bump[i + 1] = bump[i + 2] = h; bump[i + 3] = 255;
+    }
+  }
+  return {
+    map: canvasTex(W, H, (d) => d.set(color)),
+    bumpMap: canvasTex(W, H, (d) => d.set(bump), false),
+  };
+}
+
+function makeStemTexture() {
+  const W = 128, H = 1024;
+  return canvasTex(W, H, (d) => {
+    for (let py = 0; py < H; py++) {
+      const v = 1 - (py + 0.5) / H;
+      for (let px = 0; px < W; px++) {
+        const u = (px + 0.5) / W;
+        const stripe = Math.pow(Math.abs(Math.cos(u * 22 * Math.PI)), 6);
+        const n = fbm(u * 6, v * 40, 31);
+        let c = mix3([70, 104, 64], [92, 120, 86], n);
+        c = mix3(c, [74, 84, 92], smooth(0.9, 1.0, v) * 0.6);   // slight blue-grey blush under the bloom
+        const k = 0.93 + 0.1 * stripe;
+        const i = (py * W + px) * 4;
+        d[i] = c[0] * k; d[i + 1] = c[1] * k; d[i + 2] = c[2] * k; d[i + 3] = 255;
+      }
+    }
+  });
+}
+
+/* ============================================================
+   Renderer / scene / camera
+   ============================================================ */
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.22;
+
+const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.05, 100);
+const TARGET = new THREE.Vector3(0, -0.75, 0);
+function frameCamera() {
+  const a = window.innerWidth / window.innerHeight;
+  const dist = Math.min(16, 11.2 * Math.max(1, 0.95 / a));
+  const dir = new THREE.Vector3(0.0, 0.17, 1).normalize();
+  camera.position.copy(TARGET).addScaledVector(dir, dist);
+}
+frameCamera();
+const camParam = new URLSearchParams(location.search).get('cam');   // debug: ?cam=x,y,z
+if (camParam) camera.position.fromArray(camParam.split(',').map(Number));
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(TARGET);
+controls.enableDamping = true;
+controls.dampingFactor = 0.045;
+controls.enablePan = false;
+controls.minDistance = 3.2;
+controls.maxDistance = 14;
+controls.minPolarAngle = 0.25;
+controls.maxPolarAngle = 1.9;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 0.45;
+controls.rotateSpeed = 0.6;
+controls.zoomSpeed = 0.7;
+
+/* ---------- Lighting: a dark studio — warm key, cool rims from behind ---------- */
+const key = new THREE.DirectionalLight(0xfff1e2, 2.7);
+key.position.set(3.2, 5.0, 4.2);
+key.target.position.set(0, -0.6, 0);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 0.5, far: 20 });
+key.shadow.bias = -0.0004;
+key.shadow.normalBias = 0.02;
+key.shadow.radius = 4;
+scene.add(key, key.target);
+
+const rimCool = new THREE.DirectionalLight(0x9db4ff, 3.2);
+rimCool.position.set(-3.5, 2.6, -5);
+scene.add(rimCool);
+
+const rimWarm = new THREE.DirectionalLight(0xffffff, 1.4);
+rimWarm.position.set(4.5, 0.8, -3.8);
+scene.add(rimWarm);
+
+const fill = new THREE.HemisphereLight(0x1c2a5a, 0x000000, 0.2);
+scene.add(fill);
+
+/* ============================================================
+   Translucency (light passing through thin tissue from behind)
+   ============================================================ */
+function addTranslucency(mat, color, strength, keyName) {
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uTransColor = { value: new THREE.Color(color) };
+    sh.uniforms.uTransStrength = { value: strength };
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uTransColor;\nuniform float uTransStrength;')
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        #if NUM_DIR_LIGHTS > 0
+        {
+          vec3 vdir = normalize(vViewPosition);
+          for (int i = 0; i < NUM_DIR_LIGHTS; i++) {
+            vec3 ld = directionalLights[i].direction;
+            float back = clamp(dot(-normal, ld), 0.0, 1.0);
+            float through = pow(clamp(dot(vdir, -ld), 0.0, 1.0), 2.0);
+            float t = back * (0.3 + 0.7 * through);
+            reflectedLight.directDiffuse += directionalLights[i].color * diffuseColor.rgb * uTransColor * t * uTransStrength;
+          }
+        }
+        #endif`);
+  };
+  mat.customProgramCacheKey = () => 'translucent-' + keyName;
+}
+
+/* ============================================================
+   Stem
+   ============================================================ */
+const STEM_BOTTOM = -6.8;
+const stemCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.00, STEM_BOTTOM, 0.00),
+  new THREE.Vector3(0.04, -5.2, 0.03),
+  new THREE.Vector3(0.13, -3.5, -0.03),
+  new THREE.Vector3(0.12, -1.9, 0.03),
+  new THREE.Vector3(0.05, -0.7, 0.01),
+  new THREE.Vector3(0.00, 0.02, 0.00),
+], false, 'centripetal');
+
+function stemRadius(t) {
+  return lerp(0.088, 0.06, Math.pow(t, 0.8)) + 0.045 * Math.pow(smooth(0.9, 1.0, t), 2);
+}
+function stemPointAtY(y) {
+  let best = 0, bd = 1e9;
+  for (let i = 0; i <= 400; i++) {
+    const p = stemCurve.getPointAt(i / 400);
+    const d = Math.abs(p.y - y);
+    if (d < bd) { bd = d; best = i / 400; }
+  }
+  return { p: stemCurve.getPointAt(best), t: best };
+}
+
+const stemTex = makeStemTexture();
+const stemMat = new THREE.MeshPhysicalMaterial({
+  map: stemTex, roughness: 0.42, sheen: 0.85, sheenColor: new THREE.Color(0xa6c4a8),
+  sheenRoughness: 0.55, clearcoat: 0.25, clearcoatRoughness: 0.4,
+});
+
+function buildStem() {
+  const TS = 260, RS = 28;
+  const geo = new THREE.TubeGeometry(stemCurve, TS, 1, RS, false);
+  const pos = geo.attributes.position, nor = geo.attributes.normal;
+  const P = new THREE.Vector3(), V = new THREE.Vector3();
+  for (let i = 0; i <= TS; i++) {
+    const t = i / TS;
+    stemCurve.getPointAt(t, P);
+    const r = stemRadius(t);
+    for (let j = 0; j <= RS; j++) {
+      const idx = i * (RS + 1) + j;
+      V.fromBufferAttribute(pos, idx).sub(P);
+      nor.setXYZ(idx, V.x, V.y, V.z);                // unit radial vector → seamless normal
+      V.multiplyScalar(r).add(P);
+      pos.setXYZ(idx, V.x, V.y, V.z);
+    }
+  }
+  pos.needsUpdate = nor.needsUpdate = true;
+  const mesh = new THREE.Mesh(geo, stemMat);
+  mesh.castShadow = mesh.receiveShadow = true;
+  return mesh;
+}
+
+/* ============================================================
+   Leaves — broad, glaucous, channelled, wrapping the stem
+   ============================================================ */
+function leafFn(o) {
+  const dir = new THREE.Vector3(Math.cos(o.phi), 0, Math.sin(o.phi));
+  const side = new THREE.Vector3(-Math.sin(o.phi), 0, Math.cos(o.phi));
+  const UP = new THREE.Vector3(0, 1, 0);
+  const T = new THREE.Vector3(), N = new THREE.Vector3(), S = new THREE.Vector3(), N2 = new THREE.Vector3();
+  const flat = new THREE.Vector3(), wrap = new THREE.Vector3();
+  const p0 = [0.07, 0], p1 = [0.1 + o.bend * 0.25, o.len * 0.72], p2 = [o.len * o.bend, o.len * (0.78 - o.droop)];
+  const bez = (t) => {
+    const a = (1 - t) * (1 - t), b = 2 * (1 - t) * t, c = t * t;
+    return [a * p0[0] + b * p1[0] + c * p2[0], a * p0[1] + b * p1[1] + c * p2[1]];
+  };
+  const dbez = (t) => [
+    2 * (1 - t) * (p1[0] - p0[0]) + 2 * t * (p2[0] - p1[0]),
+    2 * (1 - t) * (p1[1] - p0[1]) + 2 * t * (p2[1] - p1[1]),
+  ];
+  return (u, v, target) => {
+    const s = u * 2 - 1;
+    const [ox, oy] = bez(v);
+    const [dx, dy] = dbez(v);
+    T.copy(dir).multiplyScalar(dx).addScaledVector(UP, dy).normalize();
+    N.crossVectors(side, T).normalize();                       // adaxial (inner) side
+    const tw = o.twist * Math.pow(v, 1.4);
+    S.copy(side).multiplyScalar(Math.cos(tw)).addScaledVector(N, Math.sin(tw));
+    N2.copy(N).multiplyScalar(Math.cos(tw)).addScaledVector(side, -Math.sin(tw));
+
+    const w = o.width * Math.pow(Math.sin(Math.PI * Math.pow(v, 0.78)), 0.85);
+    const fold = o.fold * (1 - 0.55 * v);
+    const ripple = 0.025 * Math.sin(v * 19 + o.seed) * Math.pow(Math.abs(s), 3) * smooth(0.15, 0.6, v);
+
+    flat.copy(o.base)
+      .addScaledVector(dir, ox).addScaledVector(UP, oy)
+      .addScaledVector(S, s * w)
+      .addScaledVector(N2, fold * s * s * w + ripple);
+
+    // sheath: at the base the blade wraps around the stem
+    const a = o.phi + Math.PI + s * 2.75;
+    const r = o.stemR + 0.012 + 0.03 * v;
+    wrap.set(o.base.x + Math.cos(a) * r * -1, o.base.y + oy, o.base.z + Math.sin(a) * r * -1);
+    const k = smooth(0.0, 0.17, v);
+    target.copy(wrap).lerp(flat, k);
+  };
+}
+
+function buildLeaf(o, tex) {
+  const geo = new ParametricGeometry(leafFn(o), 40, 160);
+  const mat = new THREE.MeshPhysicalMaterial({
+    map: tex.map, bumpMap: tex.bumpMap, bumpScale: 1.2,
+    roughness: 0.48, sheen: 1.0, sheenColor: new THREE.Color(0xb3cdb8), sheenRoughness: 0.5,
+    clearcoat: 0.12, clearcoatRoughness: 0.5, side: THREE.DoubleSide,
+  });
+  addTranslucency(mat, 0xbfffb0, 0.9, 'leaf');
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
+
+/* ============================================================
+   Petals (tepals) — goblet-shaped parametric surfaces
+   ============================================================ */
+const PETAL_NORM = Math.pow(0.568, 0.5) * Math.pow(0.432, 0.38);
+// open: 0 = closed goblet, 1 = wide open star
+function petalFn(p, open) {
+  return (u, v, target) => {
+    const s = u * 2 - 1, as = Math.abs(s);
+    const f = (Math.pow(v, 0.5) * Math.pow(Math.max(1 - v, 0), 0.38)) / PETAL_NORM + 0.22 * (1 - v) * (1 - v);
+    const theta = p.theta + s * p.half * f;
+
+    const rise = Math.pow(Math.sin(Math.min(v / 0.5, 1) * Math.PI / 2), 0.75);
+    let r = p.r0 + (p.R - p.r0) * rise;
+    r *= 1 - p.pull * (1 - open) * smooth(0.48, 1.0, v);           // tips close in (less as it opens)
+    r += (p.flare + open * p.curl) * Math.pow(smooth(0.7, 1.0, v), 2); // tips curl outward
+    r += open * p.lean * Math.pow(v, 1.35);                           // petals fall outward from the base
+    r *= 1 - p.cup * s * s;
+    r -= 0.012 * Math.exp(-s * s * 40) * smooth(0.1, 0.45, v);          // midrib groove
+    r += 0.011 * Math.sin(v * 21 + p.seed * 6.0) * as * as * as * smooth(0.3, 0.85, v); // edge undulation
+
+    const y = p.y0 + p.L * v * (1 - open * p.lean * 0.28 * v) - 0.05 * s * s * v * v;
+    target.set(r * Math.cos(theta), y, r * Math.sin(theta));
+  };
+}
+
+/* ============================================================
+   Assemble
+   ============================================================ */
+// wait two frames so the "growing…" text paints before the heavy texture work
+await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+/* ------------------------------------------------------------
+   SETTINGS — change these defaults, or use the panel on the page
+   ------------------------------------------------------------ */
+const SETTINGS = {
+  openness: 0.45,   // 0 = closed cup · 1 = fully open
+  navy: 0.25,       // 0 = bright royal blue · 1 = deep navy
+  wind: 1.0,        // 0 = still · 3 = gusty
+  spin: 0.45,       // auto-rotate speed (0 = off)
+};
+
+const maxAniso = renderer.capabilities.getMaxAnisotropy();
+const outerTex = makePetalTextures(11, 0);
+const innerTex = makePetalTextures(23, 1);
+const leafTexA = makeLeafTextures(41);
+const leafTexB = makeLeafTextures(57);
+for (const t of [outerTex.map, outerTex.bumpMap, innerTex.map, innerTex.bumpMap, leafTexA.map, leafTexA.bumpMap, leafTexB.map, leafTexB.bumpMap, stemTex])
+  t.anisotropy = maxAniso;
+
+const plant = new THREE.Group();          // pivot at the base of the stem for wind sway
+plant.position.y = STEM_BOTTOM;
+scene.add(plant);
+const body = new THREE.Group();
+body.position.y = -STEM_BOTTOM;
+plant.add(body);
+
+body.add(buildStem());
+
+// leaves
+const leafSpecs = [
+  { y: -4.6, phi: 0.35, len: 3.4, width: 0.46, bend: 0.4, droop: 0.02, fold: 0.38, twist: 0.5, seed: 1, tex: leafTexA },
+  { y: -4.05, phi: 0.35 + Math.PI * 0.92, len: 2.9, width: 0.4, bend: 0.62, droop: 0.2, fold: 0.34, twist: -0.7, seed: 2, tex: leafTexB },
+];
+for (const L of leafSpecs) {
+  const { p, t } = stemPointAtY(L.y);
+  body.add(buildLeaf({ ...L, base: p, stemR: stemRadius(t) }, L.tex));
+}
+
+// flower head
+const flower = new THREE.Group();
+flower.rotation.z = Math.atan2(0.05, 0.72);   // follow the stem's last lean
+body.add(flower);
+
+const receptacle = new THREE.Mesh(new THREE.SphereGeometry(0.15, 48, 24), stemMat);
+receptacle.scale.set(1, 0.72, 1);
+receptacle.castShadow = true;
+flower.add(receptacle);
+
+function petalMaterial(tex, name) {
+  const m = new THREE.MeshPhysicalMaterial({
+    map: tex.map, bumpMap: tex.bumpMap, bumpScale: 0.9,
+    roughness: 0.52, metalness: 0,
+    sheen: 0.55, sheenColor: new THREE.Color(0x8aa6e6), sheenRoughness: 0.4,
+    clearcoat: 0.18, clearcoatRoughness: 0.45,
+    specularIntensity: 0.6,
+    side: THREE.DoubleSide,
+  });
+  addTranslucency(m, 0x9fc0ff, 0.6, name);
+  return m;
+}
+const outerMat = petalMaterial(outerTex, 'outer');
+const innerMat = petalMaterial(innerTex, 'inner');
+
+const petals = [];   // { p, mesh, outer }
+for (let i = 0; i < 3; i++) {
+  const p = {
+    theta: i * (Math.PI * 2 / 3) + rr(-0.05, 0.05), half: rr(1.1, 1.15),
+    R: rr(0.6, 0.64), L: rr(1.6, 1.68), r0: 0.1, y0: 0.05,
+    pull: rr(0.19, 0.23), flare: rr(0.04, 0.075), cup: 0.07, seed: rand() * 10,
+    lean: rr(0.9, 1.0), curl: rr(0.16, 0.22),
+  };
+  petals.push({ p, outer: true, mesh: new THREE.Mesh(undefined, outerMat) });
+}
+for (let i = 0; i < 3; i++) {
+  const p = {
+    theta: i * (Math.PI * 2 / 3) + Math.PI / 3 + rr(-0.04, 0.04), half: rr(1.06, 1.1),
+    R: rr(0.53, 0.55), L: rr(1.54, 1.6), r0: 0.08, y0: 0.06,
+    pull: rr(0.28, 0.31), flare: rr(0.02, 0.035), cup: 0.07, seed: rand() * 10,
+    lean: rr(0.66, 0.72), curl: rr(0.08, 0.12),
+  };
+  petals.push({ p, outer: false, mesh: new THREE.Mesh(undefined, innerMat) });
+}
+for (const pt of petals) { pt.mesh.castShadow = pt.mesh.receiveShadow = true; flower.add(pt.mesh); }
+
+// stamens + pistil (visible when looking into the cup)
+const filamentMat = new THREE.MeshStandardMaterial({ color: 0x1c1a2a, roughness: 0.7 });
+const antherMat = new THREE.MeshPhysicalMaterial({ color: 0x120e18, roughness: 0.9, sheen: 1, sheenColor: new THREE.Color(0x4a3d5c), sheenRoughness: 0.8 });
+for (let i = 0; i < 6; i++) {
+  const a = i * Math.PI / 3 + Math.PI / 6;
+  const top = new THREE.Vector3(Math.cos(a) * 0.12, 0.44, Math.sin(a) * 0.12);
+  const fil = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(Math.cos(a) * 0.04, 0.05, Math.sin(a) * 0.04),
+    new THREE.Vector3(Math.cos(a) * 0.07, 0.25, Math.sin(a) * 0.07), top);
+  flower.add(new THREE.Mesh(new THREE.TubeGeometry(fil, 16, 0.009, 8), filamentMat));
+  const an = new THREE.Mesh(new THREE.CapsuleGeometry(0.021, 0.13, 6, 12), antherMat);
+  an.position.copy(top).add(new THREE.Vector3(0, 0.07, 0));
+  an.rotation.set(Math.sin(a) * 0.12, 0, -Math.cos(a) * 0.12);
+  an.castShadow = true;
+  flower.add(an);
+}
+const pistilMat = new THREE.MeshPhysicalMaterial({ color: 0xb9c99a, roughness: 0.45, sheen: 0.6, sheenColor: new THREE.Color(0xe8f0d0) });
+const pistil = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.05, 0.4, 24), pistilMat);
+pistil.position.y = 0.25;
+flower.add(pistil);
+const stigmaMat = new THREE.MeshPhysicalMaterial({ color: 0xe9e2c2, roughness: 0.75, sheen: 1, sheenColor: new THREE.Color(0xffffff) });
+for (let i = 0; i < 3; i++) {
+  const a = i * Math.PI * 2 / 3;
+  const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.036, 20, 12), stigmaMat);
+  lobe.scale.set(1.5, 0.55, 0.85);
+  lobe.position.set(Math.cos(a) * 0.035, 0.46, Math.sin(a) * 0.035);
+  lobe.rotation.y = -a;
+  flower.add(lobe);
+}
+
+// morning dew on the outer petals
+const dewMat = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff, transmission: 1, thickness: 0.06, ior: 1.33, roughness: 0.02,
+  metalness: 0, specularIntensity: 1, envMapIntensity: 2.2, clearcoat: 1, clearcoatRoughness: 0.02,
+});
+const dewGeo = new THREE.SphereGeometry(1, 32, 20);
+const drops = [];
+for (let i = 0; i < 16; i++) {
+  const r = i < 3 ? rr(0.03, 0.042) : rr(0.009, 0.024);
+  const d = { petal: i % 3, u: rr(0.18, 0.82), v: rr(0.22, 0.88), r, mesh: new THREE.Mesh(dewGeo, dewMat) };
+  d.mesh.scale.set(r, r * 0.58, r * rr(0.9, 1.15));
+  drops.push(d);
+  flower.add(d.mesh);
+}
+
+// (Re)build petal geometry + re-seat the dew for a given openness
+function setOpenness(open) {
+  const fns = petals.map((pt) => petalFn(pt.p, open));
+  petals.forEach((pt, i) => {
+    pt.mesh.geometry.dispose();
+    pt.mesh.geometry = new ParametricGeometry(fns[i], 64, 128);
+  });
+  const P = new THREE.Vector3(), A = new THREE.Vector3(), B = new THREE.Vector3(), n = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0), e = 1e-3;
+  for (const d of drops) {
+    const fn = fns[d.petal];                       // outer petals are 0..2
+    fn(d.u, d.v, P); fn(d.u + e, d.v, A); fn(d.u, d.v + e, B);
+    A.sub(P); B.sub(P);
+    n.crossVectors(A, B).normalize();
+    if (n.x * P.x + n.z * P.z < 0) n.negate();
+    d.mesh.quaternion.setFromUnitVectors(up, n);
+    d.mesh.position.copy(P).addScaledVector(n, d.r * 0.3);
+  }
+}
+const ROYAL = new THREE.Color(1, 1, 1), NAVY = new THREE.Color(0.36, 0.4, 0.62);
+function setNavy(k) {
+  outerMat.color.copy(ROYAL).lerp(NAVY, k);
+  innerMat.color.copy(ROYAL).lerp(NAVY, k * 0.9);
+}
+setOpenness(SETTINGS.openness);
+setNavy(SETTINGS.navy);
+controls.autoRotateSpeed = SETTINGS.spin;
+controls.autoRotate = SETTINGS.spin > 0;
+
+// ---- on-page control panel
+{
+  const defs = [
+    ['openness', 'Bloom', 0, 1, 0.01, (v) => setOpenness(v)],
+    ['navy', 'Royal ↔ Navy', 0, 1, 0.01, (v) => setNavy(v)],
+    ['wind', 'Wind', 0, 3, 0.01, () => {}],
+    ['spin', 'Turn', 0, 2, 0.01, (v) => { controls.autoRotateSpeed = v; controls.autoRotate = v > 0; }],
+  ];
+  const panel = document.getElementById('panel');
+  for (const [key, label, min, max, step, apply] of defs) {
+    const row = document.createElement('label');
+    row.innerHTML = `<span>${label}</span><output>${SETTINGS[key].toFixed(2)}</output><input type="range" min="${min}" max="${max}" step="${step}" value="${SETTINGS[key]}">`;
+    const input = row.querySelector('input'), out = row.querySelector('output');
+    let queued = false;
+    input.addEventListener('input', () => {
+      SETTINGS[key] = parseFloat(input.value);
+      out.textContent = SETTINGS[key].toFixed(2);
+      if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; apply(SETTINGS[key]); }); }
+    });
+    panel.appendChild(row);
+  }
+}
+
+/* ============================================================
+   Post-processing: MSAA render target → gentle bloom → tone map
+   ============================================================ */
+const rt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+composer.setSize(window.innerWidth, window.innerHeight);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.22, 0.55, 0.82);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============================================================
+   Life: wind sway + slow turn
+   ============================================================ */
+const clock = new THREE.Clock();
+let first = true, frames = 0;
+const STILL = new URLSearchParams(location.search).has('still');   // debug: render a few frames then stop
+renderer.setAnimationLoop(() => {
+  if (STILL && ++frames > 3) { renderer.setAnimationLoop(null); document.title = 'done'; return; }
+  const t = clock.getElapsedTime();
+  const gust = (0.6 + 0.4 * Math.sin(t * 0.13)) * SETTINGS.wind;
+  plant.rotation.z = (0.022 * Math.sin(t * 0.71) + 0.007 * Math.sin(t * 1.93 + 1.2)) * gust;
+  plant.rotation.x = (0.016 * Math.sin(t * 0.53 + 0.7) + 0.005 * Math.sin(t * 2.3)) * gust;
+  flower.rotation.x = 0.018 * Math.sin(t * 1.07 + 0.4) * gust;
+
+  controls.update();
+  composer.render();
+
+  if (first) {
+    first = false;
+    renderer.domElement.classList.add('ready');
+    document.getElementById('loader').classList.add('gone');
+    document.getElementById('title').classList.add('show');
+    document.getElementById('panel').classList.add('show');
+    const hint = document.getElementById('hint');
+    setTimeout(() => hint.classList.add('show'), 2500);
+    setTimeout(() => hint.classList.remove('show'), 9000);
+  }
+});
+</script>
+</body>
+</html>
